@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# System overview printed at login (called from ~/.profile).
+# Needs a Nerd Font for icons and a truecolor terminal (Windows Terminal is fine).
+
+if [ -t 1 ]; then
+    c() { printf '\e[38;2;%d;%d;%dm' "$1" "$2" "$3"; }
+    B=$'\e[1m'; N=$'\e[0m'
+    BLUE=$(c 137 180 250); MAUVE=$(c 203 166 247); TEAL=$(c 148 226 213)
+    PEACH=$(c 250 179 135); GREEN=$(c 166 227 161); YELLOW=$(c 249 226 175)
+    RED=$(c 243 139 168); TEXT=$(c 205 214 244); DIM=$(c 108 112 134); SKY=$(c 137 220 235)
+else
+    B= N= BLUE= MAUVE= TEAL= PEACH= GREEN= YELLOW= RED= TEXT= DIM= SKY=
+fi
+
+# Nerd Font icons
+I_HOST=$''; I_CAL=$''; I_OS=$''; I_KERN=$''; I_UP=$''
+I_CPU=$''; I_MEM=$'\U000f035b'; I_SWAP=$''; I_DISK=$''; I_WIN=$''
+I_PKG=$''; I_OK=$''; I_SEC=$''; I_WARN=$''; I_BOOT=$''; I_FAIL=$''
+
+level() { if [ "$1" -ge 90 ]; then echo "$RED"; elif [ "$1" -ge 75 ]; then echo "$YELLOW"; else echo "$GREEN"; fi; }
+
+# bar <percent> -> colored 20-cell bar
+bar() {
+    local p=$1 w=20 f col i s=""
+    f=$(( (p * w + 50) / 100 )); col=$(level "$p")
+    for ((i = 0; i < w; i++)); do
+        if [ $i -lt $f ]; then s+="━"; else s+="─"; fi
+    done
+    printf '%s%s%s%s%s' "$col" "${s:0:f}" "$DIM" "${s:f}" "$N"
+}
+
+# row <icon color> <icon> <label> <value>
+row() { printf "  %s%s%s  %s%-9s%s %s\n" "$1" "$2" "$N" "$DIM" "$3" "$N" "$4"; }
+sep() { printf "  %s%s%s\n" "$DIM" "────────────────────────────────────────────────────────" "$N"; }
+
+. /etc/os-release
+echo
+printf "  %s%s  %s%s%s   %s%s %s%s\n" "$MAUVE" "$I_HOST" "$B$TEXT" "$(hostname)" "$N" "$DIM" "$I_CAL" "$(date '+%a %d %b %Y · %H:%M')" "$N"
+sep
+row "$PEACH" "$I_OS"   "OS"     "$TEXT$PRETTY_NAME$N"
+row "$YELLOW" "$I_KERN" "Kernel" "$TEXT$(uname -r)$N"
+row "$SKY"   "$I_UP"   "Uptime" "$TEXT$(uptime -p | sed 's/^up //')$N"
+
+read -r l1 l5 l15 _ < /proc/loadavg
+cpus=$(nproc)
+lp=$(awk -v l="$l1" -v c="$cpus" 'BEGIN { p = int(l / c * 100); print (p > 100 ? 100 : p) }')
+row "$BLUE" "$I_CPU" "Load" "$(level "$lp")$l1$N $DIM$l5 $l15$N  $DIM($cpus CPUs)$N"
+
+read -r mt mu <<<"$(free -m | awk '/^Mem:/ {print $2, $3}')"
+mp=$(( mu * 100 / mt ))
+row "$MAUVE" "$I_MEM" "Memory" "$(bar $mp) $(level $mp)$(printf '%3d%%' $mp)$N  $DIM$(awk -v u="$mu" -v t="$mt" 'BEGIN{printf "%.1f / %.1f GiB", u/1024, t/1024}')$N"
+read -r st su <<<"$(free -m | awk '/^Swap:/ {print $2, $3}')"
+if [ "${st:-0}" -gt 0 ]; then
+    sp=$(( su * 100 / st ))
+    row "$TEAL" "$I_SWAP" "Swap" "$(bar $sp) $(level $sp)$(printf '%3d%%' $sp)$N  $DIM$(awk -v u="$su" -v t="$st" 'BEGIN{printf "%.1f / %.1f GiB", u/1024, t/1024}')$N"
+fi
+
+# Disk space: root filesystem and the Windows C: drive if mounted
+for path in / /mnt/c; do
+    [ "$path" = / ] || mountpoint -q "$path" 2>/dev/null || continue
+    read -r size avail usep <<<"$(df -h --output=size,avail,pcent "$path" 2>/dev/null | tail -1)"
+    [ -n "$usep" ] || continue
+    p=${usep%\%}
+    if [ "$path" = / ]; then icon=$I_DISK; ic=$GREEN; label="Disk /"; else icon=$I_WIN; ic=$SKY; label="Disk C:"; fi
+    row "$ic" "$icon" "$label" "$(bar "$p") $(level "$p")$(printf '%3d%%' "$p")$N  $DIM${avail} free of ${size}$N"
+done
+sep
+
+# Pending apt updates (based on the last 'apt update', no network access)
+upg=$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep '^Inst ')
+total=$(grep -c . <<<"$upg")
+sec=$(grep -ci 'security' <<<"$upg")
+lists=$(stat -c %Y /var/lib/apt/lists/partial 2>/dev/null || stat -c %Y /var/lib/apt/lists)
+age_days=$(( ( $(date +%s) - lists ) / 86400 ))
+if [ "$total" -eq 0 ]; then
+    upd="$GREEN$I_OK  up to date$N"
+else
+    upd="$YELLOW$B$total$N$YELLOW pending$N"
+    [ "$sec" -gt 0 ] && upd+="  $RED$I_SEC $B$sec$N$RED security$N"
+fi
+if [ $age_days -ge 7 ]; then
+    age="$YELLOW$I_WARN last apt update ${age_days}d ago$N"
+else
+    age="${DIM}last apt update $( [ $age_days -eq 0 ] && echo today || echo "${age_days}d ago")$N"
+fi
+row "$PEACH" "$I_PKG" "Updates" "$upd  $DIM·$N $age"
+
+if [ -f /var/run/reboot-required ]; then
+    row "$RED" "$I_BOOT" "Reboot" "${RED}required$N $DIM$(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null | cut -c1-50)$N"
+fi
+
+# Failed systemd units, if systemd is running
+if [ -d /run/systemd/system ]; then
+    failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd' ')
+    [ -n "$failed" ] && row "$RED" "$I_FAIL" "Failed" "$RED$failed$N"
+fi
+echo
